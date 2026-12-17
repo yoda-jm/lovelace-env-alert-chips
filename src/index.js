@@ -3,7 +3,7 @@ import './weather-alert-chips-card.js';
 import './atmo-alert-chips-card.js';
 
 // Keep in sync with package.json "version".
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 console.info(
   `%c ENV-ALERT-CHIPS %c v${VERSION} `,

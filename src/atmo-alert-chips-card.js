@@ -17,12 +17,18 @@ import { extractTooltips, applyChipTooltips } from './chip-tooltips.js';
  *   alignment:           center | start | end       # default: center
  *   show_day_label:      true                       # show Aujourd'hui/Demain labels (default: false)
  *   show_level_badge:    true                       # numeric badge on each chip (default: false)
- *   show_detail:         true                       # show individual type chips when available (default: false)
- *   hide_unavailable:    true                       # hide unavailable chips (default: true)
- *   hide_good:           true                       # hide best-level chips (Bon / Nul) (default: true)
+ *   detail_level:        global | detail | both     # default: global
+ *   split_rows:          true                       # air quality and pollen on separate rows (default: false)
+ *   show_concentration:  true                       # µg/m³ badge on pollen detail chips (default: false)
+ *   hide_unavailable:    true                       # hide unavailable chips, level 0 included (default: true)
+ *   hide_good:           true                       # hide best-level chips (Bon / Très faible) (default: true)
  *
- * Air quality scale:  1 Bon | 2 Moyen | 3 Dégradé | 4 Mauvais | 5 Très mauvais | 6 Extrêmement mauvais
- * Pollen scale:       0 Nul | 1 Très faible | 2 Faible | 3 Moyen | 4 Élevé | 5 Très élevé
+ * Scales, as published by the AtmoFrance integration (const.py, POLLUTION_LEVEL / POLLEN_LEVEL):
+ *   Air quality: 0 Indisponible | 1 Bon | 2 Moyen | 3 Dégradé | 4 Mauvais | 5 Très mauvais
+ *                | 6 Extrêmement mauvais | 7 Évènement
+ *   Pollen:      0 Indisponible | 1 Très faible | 2 Faible | 3 Modéré | 4 Élevé | 5 Très élevé
+ *                | 6 Extrêmement élevé
+ * The integration forces a missing value (typically J+1 before Atmo publishes it) to 0.
  */
 
 // ── Entity-id → icon maps ──────────────────────────────────────────────────────
@@ -105,27 +111,50 @@ function _aqLabelFromId(id) {
   return frag ? AQ_ID_LABELS[frag] : null;
 }
 
+// ── Levels, labels and colours ─────────────────────────────────────────────────
+
+// Level labels, used when the entity carries no 'Libellé' attribute.
+const AQ_LEVEL_LABELS = ['Indisponible', 'Bon', 'Moyen', 'Dégradé', 'Mauvais', 'Très mauvais',
+                         'Extrêmement mauvais', 'Évènement'];
+const POL_LEVEL_LABELS = ['Indisponible', 'Très faible', 'Faible', 'Modéré', 'Élevé', 'Très élevé',
+                          'Extrêmement élevé'];
+
+const AQ_MAX_LEVEL  = AQ_LEVEL_LABELS.length - 1;   // 7
+const POL_MAX_LEVEL = POL_LEVEL_LABELS.length - 1;  // 6
+
+// Official ATMO index colours, identical to the integration's LEVEL_COLOR (and its 'Couleur'
+// attribute). Index = level; both scales share them. Level 0 (Indisponible) is neutral grey.
+const ATMO_COLORS = ['#9e9e9e', '#50f0e6', '#50ccaa', '#f0e641', '#ff5050', '#960032', '#872181', '#888888'];
+
+// Jinja list literal of the colours, for the chip templates.
+const _jinjaList = (arr) => `[${arr.map((c) => `'${c}'`).join(', ')}]`;
+
 // ── Tooltips ───────────────────────────────────────────────────────────────────
 
-function _tooltipFn(entity, name, day) {
+function _tooltipFn(entity, name, day, levelLabels) {
   return (hass) => {
-    const st  = hass?.states?.[entity];
-    const lvl = st?.attributes?.['Libellé'] || st?.state || 'inconnu';
+    const st = hass?.states?.[entity];
+    let lvl;
+    if (!st || ['unavailable', 'unknown'].includes(st.state)) {
+      lvl = 'indisponible';
+    } else {
+      lvl = st.attributes?.['Libellé'] || levelLabels[parseInt(st.state, 10)] || st.state;
+    }
     return `${name}${day === 'tomorrow' ? ' (demain)' : ''} : ${lvl}`;
   };
 }
 
 // ── Chip builders ─────────────────────────────────────────────────────────────
 
-// Level-badge background colours — include all levels so badge shows consistently.
-const AQ_BADGE_BG  = `{{ '#888' if v <= 0 else ('#4caf50' if v == 1 else ('#daa520' if v == 2 else ('#ff8c00' if v == 3 else ('#cc0000' if v == 4 else ('#800080' if v == 5 else '#8b0000'))))) }}`;
-const POL_BADGE_BG = `{{ '#888' if v < 0 else ('#ccc' if v == 0 else ('#4caf50' if v == 1 else ('#daa520' if v == 2 else ('#ff8c00' if v == 3 else ('#cc0000' if v == 4 else '#800080'))))) }}`;
+// Level-badge colours: the ATMO colour as background; dark text on the light ones (1–3).
+const BADGE_BG = `{{ ${_jinjaList(ATMO_COLORS)}[v] if 0 <= v <= ${ATMO_COLORS.length - 1} else '${ATMO_COLORS[0]}' }}`;
+const BADGE_FG = `{{ '#212121' if 1 <= v <= 3 else 'white' }}`;
 
 /** Build card_mod style for a chip that may have a level badge and/or a concentration badge.
  *  - Level badge  (::after):  top-right coloured circle showing the numeric level.
  *  - Concentration badge (::before): bottom-right pill showing raw sensor value + unit.
  */
-function _chipBadgeStyle(entity, { showLevel = false, setV = '', bgExpr = '', showConcentration = false, concEntity = null } = {}) {
+function _chipBadgeStyle(entity, { showLevel = false, setV = '', showConcentration = false, concEntity = null } = {}) {
   const parts = [':host { position: relative; border-radius: 12px; padding: 2px; display: inline-block; }'];
 
   if (showLevel) {
@@ -135,8 +164,8 @@ function _chipBadgeStyle(entity, { showLevel = false, setV = '', bgExpr = '', sh
   content: "{{ v }}";
   display: flex; align-items: center; justify-content: center;
   position: absolute; top: -6px; right: -6px;
-  background: ${bgExpr};
-  color: white;
+  background: ${BADGE_BG};
+  color: ${BADGE_FG};
   width: 16px; height: 16px; border-radius: 50%;
   font-size: 10px; font-weight: bold; text-align: center; line-height: 16px;
 }`);
@@ -162,42 +191,50 @@ function _chipBadgeStyle(entity, { showLevel = false, setV = '', bgExpr = '', sh
   return parts.join('\n');
 }
 
-function buildAirQualityChip(entity, { showBadge = false, showConcentration = false, label = null, icon = 'pollen:air_quality', day = null } = {}) {
+/** Icon colour template: ATMO colour of level `v`, grey for 0 / out of range. */
+function _iconColor(setV) {
+  return `${setV}{% set colors = ${_jinjaList(ATMO_COLORS)} %}` +
+         `{{ colors[v] if 0 <= v < colors | length else colors[0] }}`;
+}
+
+// Air quality chips carry no concentration badge: AtmoFrance publishes AQ sub-indices only
+// (code_no2, code_o3, ...), no µg/m³ values, so the badge would just repeat the level.
+function buildAirQualityChip(entity, { showBadge = false, label = null, icon = 'pollen:air_quality', day = null } = {}) {
   const setV = `{% set v = states('${entity}') | int(0) %}`;
-  const pre  = `${setV}{% set lbl = state_attr('${entity}', 'Libellé') | default('') %}`;
+  const pre  = `${setV}{% set lbl = state_attr('${entity}', 'Libellé') | default('', true) %}`;
   // Detail chips: show "TypeName (LevelLabel)", global chip: show just level label
   const contentLabel = label ? `${label} ({{ lbl }})` : '{{ lbl }}';
   const chip = {
     type: 'template', entity, icon,
-    // Show text only for level 2+ (level 1 = Bon → icon only, same as weather "green")
-    content:    `${pre} {% if v >= 2 %}${contentLabel}{% endif %}`,
-    icon_color: `${setV} {% if v == 1 %}green{% elif v == 2 %}yellow{% elif v == 3 %}orange{% elif v == 4 %}red{% elif v == 5 %}purple{% elif v >= 6 %}darkred{% else %}grey{% endif %}`,
+    // Show text only from level 2 (level 1 = Bon → icon only, same as weather "green")
+    content:    `${pre} {% if 2 <= v <= ${AQ_MAX_LEVEL} %}${contentLabel}{% endif %}`,
+    icon_color: _iconColor(setV),
     tap_action: { action: 'more-info' },
-    _tooltip: _tooltipFn(entity, label ?? "Qualité de l'air", day),
+    _tooltip: _tooltipFn(entity, label ?? "Qualité de l'air", day, AQ_LEVEL_LABELS),
   };
-  if (showBadge || showConcentration) {
-    chip.card_mod = { style: _chipBadgeStyle(entity, { showLevel: showBadge, setV, bgExpr: AQ_BADGE_BG, showConcentration }) };
+  if (showBadge) {
+    chip.card_mod = { style: _chipBadgeStyle(entity, { showLevel: true, setV }) };
   }
   return chip;
 }
 
 function buildPollenChip(entity, { showBadge = false, showConcentration = false, label = null, icon = 'pollen:grass', concEntity = null, day = null } = {}) {
-  const setV = `{% set v = states('${entity}') | int(-1) %}`;
-  const pre  = `${setV}{% set lbl = state_attr('${entity}', 'Libellé') | default('') %}`;
+  const setV = `{% set v = states('${entity}') | int(0) %}`;
+  const pre  = `${setV}{% set lbl = state_attr('${entity}', 'Libellé') | default('', true) %}`;
   // Detail chips: show "TypeName (LevelLabel)", global chip: show just level label
   const contentLabel = label ? `${label} ({{ lbl }})` : '{{ lbl }}';
   const chip = {
     type: 'template', entity, icon,
-    // Show text only for level 2+ (level 1 = Très faible → icon only, same as weather "green")
-    content:    `${pre} {% if v >= 2 and v <= 5 %}${contentLabel}{% endif %}`,
-    icon_color: `${setV} {% if v == 1 %}green{% elif v == 2 %}yellow{% elif v == 3 %}orange{% elif v == 4 %}red{% elif v == 5 %}purple{% else %}grey{% endif %}`,
+    // Show text only from level 2 (level 1 = Très faible → icon only, same as weather "green")
+    content:    `${pre} {% if 2 <= v <= ${POL_MAX_LEVEL} %}${contentLabel}{% endif %}`,
+    icon_color: _iconColor(setV),
     tap_action: { action: 'more-info' },
-    _tooltip: _tooltipFn(entity, label ?? 'Pollens', day),
+    _tooltip: _tooltipFn(entity, label ?? 'Pollens', day, POL_LEVEL_LABELS),
   };
   // Concentration badge is only meaningful when a separate concentration entity is provided.
   const hasConc = showConcentration && !!concEntity;
   if (showBadge || hasConc) {
-    chip.card_mod = { style: _chipBadgeStyle(entity, { showLevel: showBadge, setV, bgExpr: POL_BADGE_BG, showConcentration: hasConc, concEntity }) };
+    chip.card_mod = { style: _chipBadgeStyle(entity, { showLevel: showBadge, setV, showConcentration: hasConc, concEntity }) };
   }
   return chip;
 }
@@ -222,22 +259,22 @@ function buildAtmoCardConfig(config, resolved, dateKey, mode) {
   const baseOpts = { showBadge: show_level_badge, showConcentration: show_concentration, day: dateKey };
 
   if (mode === 'air_quality' || mode === 'both') {
-    if (showGlobal && aqEntity && _shouldShowAq(hass, aqEntity, hide_unavailable, hide_good)) {
+    if (showGlobal && aqEntity && _shouldShow(hass, aqEntity, hide_unavailable, hide_good)) {
       chips.push(buildAirQualityChip(aqEntity, baseOpts));
     }
     for (const { level, icon, label } of aqDetail) {
-      if (_shouldShowAq(hass, level, hide_unavailable, hide_good)) {
+      if (_shouldShow(hass, level, hide_unavailable, hide_good)) {
         chips.push(buildAirQualityChip(level, { ...baseOpts, icon, label }));
       }
     }
   }
 
   if (mode === 'pollen' || mode === 'both') {
-    if (showGlobal && polEntity && _shouldShowPol(hass, polEntity, hide_unavailable, hide_good)) {
+    if (showGlobal && polEntity && _shouldShow(hass, polEntity, hide_unavailable, hide_good)) {
       chips.push(buildPollenChip(polEntity, baseOpts));
     }
     for (const { level, conc, icon, label } of polDetail) {
-      if (_shouldShowPol(hass, level, hide_unavailable, hide_good)) {
+      if (_shouldShow(hass, level, hide_unavailable, hide_good)) {
         chips.push(buildPollenChip(level, { ...baseOpts, icon, concEntity: conc, label }));
       }
     }
@@ -246,20 +283,15 @@ function buildAtmoCardConfig(config, resolved, dateKey, mode) {
   return { type: 'custom:mushroom-chips-card', alignment, chips };
 }
 
-function _shouldShowAq(hass, entity, hideUnavailable, hideGood) {
+// Level 0 is the integration's "Indisponible" (value missing, forced to 0): treat it as
+// unavailable. Level 1 is the best level on both scales (Bon / Très faible).
+function _shouldShow(hass, entity, hideUnavailable, hideGood) {
   if (!hass || !entity) return true;
   const s = hass.states[entity];
   if (!s || ['unavailable', 'unknown'].includes(s.state)) return !hideUnavailable;
   const v = parseInt(s.state, 10);
-  return !(hideGood && v <= 1);
-}
-
-function _shouldShowPol(hass, entity, hideUnavailable, hideGood) {
-  if (!hass || !entity) return true;
-  const s = hass.states[entity];
-  if (!s || ['unavailable', 'unknown'].includes(s.state)) return !hideUnavailable;
-  const v = parseInt(s.state, 10);
-  return !(hideGood && v <= 0);
+  if (Number.isNaN(v) || v <= 0) return !hideUnavailable;
+  return !(hideGood && v === 1);
 }
 
 // ── Toggle chip styles ────────────────────────────────────────────────────────
@@ -275,7 +307,22 @@ const ATMO_CARD_STYLES = `
 
 // ── Device → entity resolution ─────────────────────────────────────────────────
 
+// Resolution scans every registry entry; hass is pushed on every state change in HA, so
+// cache it until the registry, the device or the set of states changes.
+let _resolveCache = null;
+
 function resolveAtmoEntitiesFromDevice(hass, deviceId) {
+  const nStates = hass?.states ? Object.keys(hass.states).length : 0;
+  const c = _resolveCache;
+  if (c && c.entities === hass?.entities && c.deviceId === deviceId && c.nStates === nStates) {
+    return c.result;
+  }
+  const result = _resolveAtmoEntities(hass, deviceId);
+  _resolveCache = { entities: hass?.entities, deviceId, nStates, result };
+  return result;
+}
+
+function _resolveAtmoEntities(hass, deviceId) {
   const empty = {
     aq_today: null, aq_tomorrow: null, pol_today: null, pol_tomorrow: null,
     aq_detail_today: [], pol_detail_today: [],
@@ -361,7 +408,8 @@ class AtmoAlertChipsCard extends HTMLElement {
   static getStubConfig(hass) {
     if (hass?.entities) {
       const e = Object.values(hass.entities).find(
-        (e) => e.entity_id.startsWith('sensor.qualite_globale_') && !e.entity_id.includes('pollen') && e.device_id
+        (e) => e.entity_id.startsWith('sensor.') && e.entity_id.includes('qualite_globale')
+            && !e.entity_id.includes('pollen') && e.device_id
       );
       if (e) return { device_id: e.device_id, hide_good: false };
     }
@@ -505,8 +553,10 @@ class AtmoAlertChipsCard extends HTMLElement {
   }
 
   getCardSize() {
-    const n = (this._showToday ? 1 : 0) + (this._showTomorrow ? 1 : 0);
-    return Math.max(this._innerCards.today?.getCardSize?.() ?? 1, this._innerCards.tomorrow?.getCardSize?.() ?? 1) * n;
+    const rows = (this._showToday ? 1 : 0) + (this._showTomorrow ? 1 : 0);
+    const perDay = this._config?.split_rows && this._mode === 'both' ? 2 : 1;
+    const size = Math.max(...Object.values(this._innerCards).map((c) => c?.getCardSize?.() ?? 1), 1);
+    return size * rows * perDay;
   }
 }
 
@@ -591,8 +641,8 @@ const ATMO_EDITOR_LABELS = {
   show_day_label:     "Show 'Aujourd'hui' / 'Demain' section labels",
   show_level_badge:   'Show numeric level badge (top-right)',
   show_concentration: 'Show concentration badge µg/m³ (bottom-right, pollen detail only)',
-  hide_unavailable:   'Hide unavailable / unknown chips',
-  hide_good:          'Hide best-level chips (Bon / Nul)',
+  hide_unavailable:   'Hide unavailable / unknown chips (level 0 included)',
+  hide_good:          'Hide best-level chips (Bon / Très faible)',
 };
 
 // Defaults that should be omitted from config when at their default value.
@@ -694,6 +744,7 @@ class AtmoAlertChipsCardEditor extends HTMLElement {
       mode:             this._config.mode             ?? 'both',
       alignment:        this._config.alignment        ?? 'center',
       detail_level:       this._config.detail_level       ?? 'global',
+      split_rows:         this._config.split_rows         ?? false,
       show_day_label:     this._config.show_day_label     ?? false,
       show_level_badge:   this._config.show_level_badge   ?? false,
       show_concentration: this._config.show_concentration ?? false,

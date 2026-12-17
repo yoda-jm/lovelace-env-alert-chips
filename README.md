@@ -109,32 +109,30 @@ Detail chips show the type name and level label: e.g. **Bouleau (Faible)**, **Oz
 | `show_day_label` | boolean | | `false` | Show "Aujourd'hui" / "Demain" section labels |
 | `show_level_badge` | boolean | | `false` | Show numeric level badge (top-right corner) |
 | `show_concentration` | boolean | | `false` | Show concentration badge µg/m³ (bottom-right, pollen detail only) |
-| `hide_unavailable` | boolean | | `true` | Hide chips whose entity is unavailable or unknown |
-| `hide_good` | boolean | | `true` | Hide chips at the best level (Bon / Nul) |
+| `hide_unavailable` | boolean | | `true` | Hide chips whose entity is unavailable or unknown, or at level 0 (Indisponible) |
+| `hide_good` | boolean | | `true` | Hide chips at the best level (Bon / Très faible) |
 
 *`device_id` is required unless `entity_aq_today` or `entity_today` is provided (legacy override).
 
-### Pollen levels
+### Levels and colours
 
-| Value | Meaning | Colour |
-|-------|---------|--------|
-| 0 | Nul | Hidden (when `hide_good: true`) |
-| 1 | Très faible | Green (icon only) |
-| 2 | Faible | Yellow |
-| 3 | Moyen | Orange |
-| 4 | Élevé | Red |
-| 5 | Très élevé | Purple |
+The scales are those of the AtmoFrance integration, and the colours are the official ATMO
+index colours (the same as the integration's `Couleur` attribute). The level label is shown
+from level 2 up; level 1 shows the icon only.
 
-### Air quality levels
+| Value | Air quality | Pollen | Colour |
+|-------|-------------|--------|--------|
+| 0 | Indisponible | Indisponible | Grey (hidden when `hide_unavailable: true`) |
+| 1 | Bon | Très faible | Cyan `#50f0e6` (hidden when `hide_good: true`) |
+| 2 | Moyen | Faible | Green `#50ccaa` |
+| 3 | Dégradé | Modéré | Yellow `#f0e641` |
+| 4 | Mauvais | Élevé | Red `#ff5050` |
+| 5 | Très mauvais | Très élevé | Burgundy `#960032` |
+| 6 | Extrêmement mauvais | Extrêmement élevé | Purple `#872181` |
+| 7 | Évènement | — | Grey `#888888` |
 
-| Value | Meaning | Colour |
-|-------|---------|--------|
-| 1 | Bon | Green (hidden when `hide_good: true`) |
-| 2 | Moyen | Yellow |
-| 3 | Dégradé | Orange |
-| 4 | Mauvais | Red |
-| 5 | Très mauvais | Purple |
-| 6 | Extrêmement mauvais | Dark red |
+The integration reports 0 when Atmo has not published a value yet, which is routine for the
+J+1 forecast early in the day.
 
 ### Examples
 
